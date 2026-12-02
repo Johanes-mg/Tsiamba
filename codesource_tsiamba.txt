@@ -1,0 +1,2563 @@
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\build.gradle.kts ---
+import java.util.Properties
+
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+val fichierSignature = rootProject.file("signing.properties")
+val proprietesSignature = Properties().apply {
+    if (fichierSignature.exists()) {
+        fichierSignature.inputStream().use { load(it) }
+    }
+}
+val signatureDisponible = fichierSignature.exists()
+
+android {
+    namespace = "com.tsiambajojoh.mg"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "com.tsiambajojoh.mg"
+        minSdk = 23
+        targetSdk = 34
+        versionCode = 312
+        versionName = "3.1.2"
+        resourceConfigurations += listOf("fr", "en", "mg")
+    }
+
+    signingConfigs {
+        if (signatureDisponible) {
+            create("release") {
+                storeFile = rootProject.file(proprietesSignature.getProperty("storeFile"))
+                storePassword = proprietesSignature.getProperty("storePassword")
+                keyAlias = proprietesSignature.getProperty("keyAlias")
+                keyPassword = proprietesSignature.getProperty("keyPassword")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            if (signatureDisponible) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
+    }
+
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+        freeCompilerArgs += listOf(
+            "-Xjvm-default=all",
+            "-opt-in=androidx.compose.material3.ExperimentalMaterial3Api"
+        )
+    }
+
+    buildFeatures {
+        compose = true
+    }
+
+    composeOptions {
+        kotlinCompilerExtensionVersion = "1.5.14"
+    }
+
+    packaging {
+        resources {
+            excludes += setOf(
+                "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/*.kotlin_module",
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json"
+            )
+        }
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.activity:activity-compose:1.9.0")
+    implementation("androidx.compose.ui:ui:1.6.8")
+    implementation("androidx.compose.ui:ui-graphics:1.6.8")
+    implementation("androidx.compose.material3:material3:1.2.1")
+    implementation("androidx.compose.material:material-icons-core:1.6.8")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.0")
+}
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\proguard-rules.pro ---
+-keep class com.tsiambajojoh.mg.** { *; }
+-dontwarn org.jetbrains.annotations.**
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\AndroidManifest.xml ---
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="Tsiamba"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+    </application>
+</manifest>
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\java\com\tsiambajojoh\mg\data\AuthentificationBiometrique.kt ---
+package com.tsiambajojoh.mg.data
+
+import android.app.Activity
+import android.app.KeyguardManager
+import android.content.Context
+import android.content.Intent
+
+object AuthentificationBiometrique {
+
+    fun codeDisponible(contexte: Context): Boolean {
+        val gestionnaire = contexte.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        return gestionnaire?.isKeyguardSecure == true
+    }
+
+    fun creerIntentVerrouillage(
+        activite: Activity,
+        titre: String,
+        sousTitre: String
+    ): Intent? {
+        val gestionnaire = activite.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (gestionnaire == null || !gestionnaire.isKeyguardSecure) {
+            return null
+        }
+        return gestionnaire.createConfirmDeviceCredentialIntent(titre, sousTitre)
+    }
+}
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\java\com\tsiambajojoh\mg\data\Chiffrement.kt ---
+package com.tsiambajojoh.mg.data
+
+import android.os.Build
+import android.util.Base64
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+object Chiffrement {
+
+    private const val ALIAS = "tsiamba_aes_key"
+    private const val TRANSFORMATION = "AES/GCM/NoPadding"
+    private const val TAG_LENGTH_BITS = 128
+    private const val IV_LENGTH = 12
+
+    private fun obtenirCle(): SecretKey {
+        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            "Le chiffrement AndroidKeyStore AES-GCM nécessite Android 6.0 ou supérieur."
+        }
+
+        val ks = KeyStore.getInstance("AndroidKeyStore")
+        ks.load(null)
+
+        val existante = ks.getKey(ALIAS, null) as? SecretKey
+        if (existante != null) return existante
+
+        val generator = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES,
+            "AndroidKeyStore"
+        )
+
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        )
+
+        return generator.generateKey()
+    }
+
+    fun chiffrer(texte: String): String {
+        val cle = obtenirCle()
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, cle)
+
+        val iv = cipher.iv
+        require(iv.size == IV_LENGTH) {
+            "Longueur IV inattendue pour AES-GCM."
+        }
+
+        val chiffre = cipher.doFinal(texte.toByteArray(Charsets.UTF_8))
+        val combine = ByteArray(IV_LENGTH + chiffre.size)
+
+        System.arraycopy(iv, 0, combine, 0, IV_LENGTH)
+        System.arraycopy(chiffre, 0, combine, IV_LENGTH, chiffre.size)
+
+        // android.util.Base64 est disponible dès les anciennes versions Android.
+        // NO_WRAP conserve le format compact précédemment produit par java.util.Base64.
+        return Base64.encodeToString(combine, Base64.NO_WRAP)
+    }
+
+    fun dechiffrer(texte: String): String? {
+        return try {
+            val combine = Base64.decode(texte.trim(), Base64.DEFAULT)
+            if (combine.size <= IV_LENGTH) return null
+
+            val iv = ByteArray(IV_LENGTH)
+            System.arraycopy(combine, 0, iv, 0, IV_LENGTH)
+
+            val chiffre = ByteArray(combine.size - IV_LENGTH)
+            System.arraycopy(combine, IV_LENGTH, chiffre, 0, chiffre.size)
+
+            val cle = obtenirCle()
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                cle,
+                GCMParameterSpec(TAG_LENGTH_BITS, iv)
+            )
+
+            val clair = cipher.doFinal(chiffre)
+            String(clair, Charsets.UTF_8)
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\java\com\tsiambajojoh\mg\data\Langue.kt ---
+package com.tsiambajojoh.mg.data
+
+enum class Langue(val code: String, val libelle: String) {
+    FRANCAIS("fr", "Français"),
+    ENGLISH("en", "English"),
+    MALAGASY("mg", "Malagasy");
+
+    companion object {
+        fun depuisCode(code: String?): Langue =
+            values().firstOrNull { it.code == code } ?: FRANCAIS
+    }
+}
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\java\com\tsiambajojoh\mg\data\MotDePasse.kt ---
+package com.tsiambajojoh.mg.data
+
+data class MotDePasse(
+    val id: Long,
+    val nom: String,
+    val siteCle: String,
+    val siteNom: String,
+    val identifiant: String,
+    val secret: String,
+    val note: String,
+    val horodatage: Long
+)
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\java\com\tsiambajojoh\mg\data\MotDePasseRepository.kt ---
+package com.tsiambajojoh.mg.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+
+class MotDePasseRepository(context: Context) {
+
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    private val portee = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    val liste: SnapshotStateList<MotDePasse> = mutableStateListOf()
+
+    private var prochainId: Long = 1L
+
+    init {
+        charger()
+    }
+
+    private fun charger() {
+        liste.clear()
+        val chiffre = prefs.getString(CLE_DONNEES, null) ?: return
+        val brut = Chiffrement.dechiffrer(chiffre) ?: return
+        var maxId = 0L
+        try {
+            val arr = JSONArray(brut)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val id = o.optLong("id", 0L)
+                if (id <= 0L) continue
+                if (id > maxId) maxId = id
+                liste.add(
+                    MotDePasse(
+                        id = id,
+                        nom = o.optString("nom", ""),
+                        siteCle = o.optString("siteCle", ""),
+                        siteNom = o.optString("siteNom", ""),
+                        identifiant = o.optString("identifiant", ""),
+                        secret = o.optString("secret", ""),
+                        note = o.optString("note", ""),
+                        horodatage = o.optLong("horodatage", 0L)
+                    )
+                )
+            }
+        } catch (_: Exception) {
+        }
+        prochainId = maxId + 1
+    }
+
+    private fun sauvegarder() {
+        val arr = JSONArray()
+        for (i in liste.indices) {
+            val m = liste[i]
+            val o = JSONObject()
+            o.put("id", m.id)
+            o.put("nom", m.nom)
+            o.put("siteCle", m.siteCle)
+            o.put("siteNom", m.siteNom)
+            o.put("identifiant", m.identifiant)
+            o.put("secret", m.secret)
+            o.put("note", m.note)
+            o.put("horodatage", m.horodatage)
+            arr.put(o)
+        }
+        val json = arr.toString()
+        portee.launch {
+            val chiffre = Chiffrement.chiffrer(json)
+            prefs.edit().putString(CLE_DONNEES, chiffre).apply()
+        }
+    }
+
+    fun ajouter(
+        nom: String,
+        siteCle: String,
+        siteNom: String,
+        identifiant: String,
+        secret: String,
+        note: String
+    ): Long {
+        val id = prochainId++
+        liste.add(
+            MotDePasse(
+                id = id,
+                nom = nom,
+                siteCle = siteCle,
+                siteNom = siteNom,
+                identifiant = identifiant,
+                secret = secret,
+                note = note,
+                horodatage = System.currentTimeMillis()
+            )
+        )
+        sauvegarder()
+        return id
+    }
+
+    fun modifier(
+        id: Long,
+        nom: String,
+        siteCle: String,
+        siteNom: String,
+        identifiant: String,
+        secret: String,
+        note: String
+    ) {
+        val idx = indexDe(id)
+        if (idx < 0) return
+        val ancien = liste[idx]
+        liste[idx] = MotDePasse(
+            id = id,
+            nom = nom,
+            siteCle = siteCle,
+            siteNom = siteNom,
+            identifiant = identifiant,
+            secret = secret,
+            note = note,
+            horodatage = ancien.horodatage
+        )
+        sauvegarder()
+    }
+
+    fun supprimer(id: Long) {
+        val idx = indexDe(id)
+        if (idx < 0) return
+        liste.removeAt(idx)
+        sauvegarder()
+    }
+
+    fun trouver(id: Long): MotDePasse? {
+        val idx = indexDe(id)
+        return if (idx < 0) null else liste[idx]
+    }
+
+    fun exporterJsonChiffre(): String {
+        val arr = JSONArray()
+        for (i in liste.indices) {
+            val m = liste[i]
+            val o = JSONObject()
+            o.put("id", m.id)
+            o.put("nom", m.nom)
+            o.put("siteCle", m.siteCle)
+            o.put("siteNom", m.siteNom)
+            o.put("identifiant", m.identifiant)
+            o.put("secret", m.secret)
+            o.put("note", m.note)
+            o.put("horodatage", m.horodatage)
+            arr.put(o)
+        }
+        return Chiffrement.chiffrer(arr.toString())
+    }
+
+    fun importerJsonChiffre(contenu: String): Boolean {
+        val brut = Chiffrement.dechiffrer(contenu.trim()) ?: return false
+        return try {
+            val arr = JSONArray(brut)
+            val nouvelles = ArrayList<MotDePasse>(arr.length())
+            var maxId = prochainId - 1
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val id = o.optLong("id", 0L)
+                if (id <= 0L) continue
+                if (id > maxId) maxId = id
+                nouvelles.add(
+                    MotDePasse(
+                        id = id,
+                        nom = o.optString("nom", ""),
+                        siteCle = o.optString("siteCle", ""),
+                        siteNom = o.optString("siteNom", ""),
+                        identifiant = o.optString("identifiant", ""),
+                        secret = o.optString("secret", ""),
+                        note = o.optString("note", ""),
+                        horodatage = o.optLong("horodatage", 0L)
+                    )
+                )
+            }
+            val parId = HashMap<Long, MotDePasse>(liste.size + nouvelles.size + 1)
+            for (i in liste.indices) parId[liste[i].id] = liste[i]
+            for (i in nouvelles.indices) parId[nouvelles[i].id] = nouvelles[i]
+            liste.clear()
+            for (m in parId.values) liste.add(m)
+            prochainId = maxId + 1
+            sauvegarder()
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun libererCache() {
+    }
+
+    private fun indexDe(id: Long): Int {
+        for (i in liste.indices) {
+            if (liste[i].id == id) return i
+        }
+        return -1
+    }
+
+    companion object {
+        private const val PREFS = "tsiamba_prefs"
+        private const val CLE_DONNEES = "mots_de_passe"
+    }
+}
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\java\com\tsiambajojoh\mg\data\Preferences.kt ---
+package com.tsiambajojoh.mg.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.runtime.mutableStateOf
+
+enum class MethodeVerrou(val code: String) {
+    BIOMETRIE("bio"),
+    CODE("code"),
+    AUCUNE("aucune");
+
+    companion object {
+        fun depuisCode(code: String?): MethodeVerrou =
+            values().firstOrNull { it.code == code } ?: AUCUNE
+    }
+}
+
+enum class ThemeApp(val code: String) {
+    CLAIR("clair"),
+    SOMBRE("sombre"),
+    SYSTEME("systeme")
+}
+
+class Preferences(context: Context) {
+
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    val langue = mutableStateOf(Langue.depuisCode(prefs.getString(CLE_LANGUE, null)))
+    val methodeVerrou = mutableStateOf(MethodeVerrou.depuisCode(prefs.getString(CLE_VERROU, "aucune")))
+    val theme = mutableStateOf(
+        when (prefs.getString(CLE_THEME, "systeme")) {
+            "clair" -> ThemeApp.CLAIR
+            "sombre" -> ThemeApp.SOMBRE
+            else -> ThemeApp.SYSTEME
+        }
+    )
+    val autoriserCaptures = mutableStateOf(prefs.getBoolean(CLE_CAPTURES, true))
+
+    fun changerLangue(nouvelle: Langue) {
+        langue.value = nouvelle
+        prefs.edit().putString(CLE_LANGUE, nouvelle.code).apply()
+    }
+
+    fun changerMethodeVerrou(nouvelle: MethodeVerrou) {
+        methodeVerrou.value = nouvelle
+        prefs.edit().putString(CLE_VERROU, nouvelle.code).apply()
+    }
+
+    fun basculerTheme() {
+        val nouveau = when (theme.value) {
+            ThemeApp.CLAIR -> ThemeApp.SOMBRE
+            ThemeApp.SOMBRE -> ThemeApp.CLAIR
+            ThemeApp.SYSTEME -> ThemeApp.SOMBRE
+        }
+        theme.value = nouveau
+        prefs.edit().putString(CLE_THEME, nouveau.code).apply()
+    }
+
+    fun changerCaptures(autorise: Boolean) {
+        autoriserCaptures.value = autorise
+        prefs.edit().putBoolean(CLE_CAPTURES, autorise).apply()
+    }
+
+    companion object {
+        private const val PREFS = "tsiamba_prefs_ui"
+        private const val CLE_LANGUE = "langue"
+        private const val CLE_VERROU = "methode_verrou"
+        private const val CLE_THEME = "theme"
+        private const val CLE_CAPTURES = "autoriser_captures"
+    }
+}
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\java\com\tsiambajojoh\mg\data\Site.kt ---
+package com.tsiambajojoh.mg.data
+
+import android.content.Context
+
+data class Site(
+    val cle: String,
+    val nom: String,
+    val drawable: String
+)
+
+object Sites {
+
+    val liste: List<Site> = listOf(
+        Site("2fa", "2FA", "deux_fa"),
+        Site("airtel", "Airtel", "airtel"),
+        Site("amazon", "Amazon", "amazon"),
+        Site("android", "Android", "android"),
+        Site("bitcoin", "Bitcoin", "bitcoin"),
+        Site("canva", "Canva", "canva"),
+        Site("card_assurance", "Carte Assurance", "card_assurance"),
+        Site("card_bank", "Carte Bancaire", "card_bank"),
+        Site("card_credit", "Carte Crédit", "card_credit"),
+        Site("discord", "Discord", "discord"),
+        Site("facebook", "Facebook", "facebook"),
+        Site("formspree", "Formspree", "formspree"),
+        Site("github", "GitHub", "github"),
+        Site("gitlab", "GitLab", "gitlab"),
+        Site("google", "Google", "google"),
+        Site("google_drive", "Google Drive", "google_drive"),
+        Site("google_gmail", "Gmail", "google_gmail"),
+        Site("infomaniak", "Infomaniak", "infomaniak"),
+        Site("instagram", "Instagram", "instagram"),
+        Site("iphone", "iPhone", "iphone"),
+        Site("line", "Line", "line"),
+        Site("linkedin", "LinkedIn", "linkedin"),
+        Site("linux", "Linux", "linux"),
+        Site("macbook", "MacBook", "macbook"),
+        Site("mastodon", "Mastodon", "mastodon"),
+        Site("mega", "MEGA", "mega"),
+        Site("microsoft", "Microsoft", "microsoft"),
+        Site("microsoft_outlook", "Outlook", "microsoft_outlook"),
+        Site("netflix", "Netflix", "netflix"),
+        Site("orange", "Orange", "orange"),
+        Site("paramount", "Paramount+", "paramount"),
+        Site("paypal", "PayPal", "paypal"),
+        Site("pinterest", "Pinterest", "pinterest"),
+        Site("proton_mail", "ProtonMail", "proton_mail"),
+        Site("reddit", "Reddit", "reddit"),
+        Site("snapchat", "Snapchat", "snapchat"),
+        Site("spotify", "Spotify", "spotify"),
+        Site("steam", "Steam", "steam"),
+        Site("telegram", "Telegram", "telegram"),
+        Site("tiktok", "TikTok", "tiktok"),
+        Site("twitch", "Twitch", "twitch"),
+        Site("twitter", "Twitter / X", "twitter"),
+        Site("wattpad", "Wattpad", "wattpad"),
+        Site("whatsapp", "WhatsApp", "whatsapp"),
+        Site("windows", "Windows", "windows"),
+        Site("yahoo", "Yahoo", "yahoo"),
+        Site("yas", "Yas", "yas"),
+        Site("youtube", "YouTube", "youtube"),
+        Site("autre", "Autre", "")
+    )
+
+    private val indexParCle: HashMap<String, Site> =
+        HashMap<String, Site>(liste.size + 1).apply {
+            for (i in liste.indices) put(liste[i].cle, liste[i])
+        }
+
+    private val cacheResId: HashMap<String, Int> =
+        HashMap<String, Int>(liste.size + 25)
+
+    private var initialise = false
+
+    fun initialiserCache(contexte: Context) {
+        if (initialise) return
+        initialise = true
+        val ressources = contexte.resources
+        val paquet = contexte.packageName
+        for (i in liste.indices) {
+            val d = liste[i].drawable
+            if (d.isEmpty()) continue
+            cacheResId[d] = ressources.getIdentifier(d, "drawable", paquet)
+        }
+        val extras = arrayOf(
+            "plus", "search", "sort", "settings",
+            "show", "hide", "edit", "delete",
+            "export_json", "import_json", "logo",
+            "light", "dark", "vide"
+        )
+        for (i in extras.indices) {
+            cacheResId[extras[i]] = ressources.getIdentifier(extras[i], "drawable", paquet)
+        }
+    }
+
+    fun resId(nom: String): Int = cacheResId[nom] ?: 0
+
+    fun parCle(cle: String): Site = indexParCle[cle] ?: liste[liste.size - 1]
+
+    fun parNom(nom: String): Site? {
+        for (i in liste.indices) {
+            if (liste[i].nom == nom) return liste[i]
+        }
+        return null
+    }
+}
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\java\com\tsiambajojoh\mg\data\Textes.kt ---
+package com.tsiambajojoh.mg.data
+
+object Textes {
+
+    private val fr: Map<String, String> = mapOf(
+        "app_titre" to "Tsiamba",
+        "aucun_mdp" to "Aucun mot de passe enregistré.\nAppuyez sur + pour commencer.",
+        "ajouter" to "Ajouter",
+        "rechercher" to "Rechercher",
+        "trier" to "Trier",
+        "parametres" to "Paramètres",
+        "retour" to "Retour",
+        "modifier" to "Modifier",
+        "supprimer" to "Supprimer",
+        "nom" to "Nom du compte",
+        "site" to "Site",
+        "identifiant" to "Identifiant (Email/Tél/Pseudo)",
+        "mot_de_passe" to "Mot de passe",
+        "note" to "Note",
+        "afficher" to "Afficher",
+        "masquer" to "Masquer",
+        "enregistrer" to "Enregistrer",
+        "mettre_a_jour" to "Mettre à jour",
+        "nouveau_mdp" to "Nouveau mot de passe",
+        "modifier_ce_mdp" to "Modifier ce mot de passe",
+        "choisir_site" to "Choisir un site",
+        "autre_site" to "Autre (saisir manuellement)",
+        "nom_site" to "Nom du site",
+        "tri_az" to "Alphabétique A-Z",
+        "tri_za" to "Alphabétique Z-A",
+        "tri_recent" to "Plus récent d'abord",
+        "tri_ancien" to "Plus ancien d'abord",
+        "aucun_resultat" to "Aucun résultat",
+        "langue" to "Langue",
+        "donnees" to "Données",
+        "securite" to "Sécurité",
+        "methode_verrou" to "Méthode de verrouillage",
+        "verrou_bio" to "Biométrie",
+        "verrou_code" to "Code PIN",
+        "verrou_aucune" to "Aucune",
+        "captures_ecran" to "Autoriser les captures d'écran",
+        "captures_ecran_desc" to "Autoriser les captures d'écran et l'aperçu dans le multitâche",
+        "exporter_json" to "Exporter en JSON",
+        "importer_json" to "Importer en JSON",
+        "export_reussi" to "Export réussi",
+        "import_reussi" to "Import réussi",
+        "import_erreur" to "Fichier invalide",
+        "annuler" to "Annuler",
+        "fermer" to "Fermer",
+        "confirmer" to "Confirmer",
+        "supprimer_titre" to "Supprimer ce mot de passe ?",
+        "supprimer_message" to "Cette action est irréversible.",
+        "verrou_titre" to "Déverrouiller Tsiamba",
+        "verrou_sous_titre" to "Authentifiez-vous pour accéder à vos mots de passe",
+        "verrou_requis" to "Authentification requise",
+        "theme_clair" to "Thème clair",
+        "theme_sombre" to "Thème sombre",
+        "theme_systeme" to "Thème système"
+    )
+
+    private val en: Map<String, String> = mapOf(
+        "app_titre" to "Tsiamba",
+        "aucun_mdp" to "No password saved.\nTap + to start.",
+        "ajouter" to "Add",
+        "rechercher" to "Search",
+        "trier" to "Sort",
+        "parametres" to "Settings",
+        "retour" to "Back",
+        "modifier" to "Edit",
+        "supprimer" to "Delete",
+        "nom" to "Account Name",
+        "site" to "Site",
+        "identifiant" to "Username (Email/Phone)",
+        "mot_de_passe" to "Password",
+        "note" to "Note",
+        "afficher" to "Show",
+        "masquer" to "Hide",
+        "enregistrer" to "Save",
+        "mettre_a_jour" to "Update",
+        "nouveau_mdp" to "New password",
+        "modifier_ce_mdp" to "Edit this password",
+        "choisir_site" to "Choose a site",
+        "autre_site" to "Other (type manually)",
+        "nom_site" to "Site name",
+        "tri_az" to "Alphabetical A-Z",
+        "tri_za" to "Alphabetical Z-A",
+        "tri_recent" to "Newest first",
+        "tri_ancien" to "Oldest first",
+        "aucun_resultat" to "No results",
+        "langue" to "Language",
+        "donnees" to "Data",
+        "securite" to "Security",
+        "methode_verrou" to "Lock method",
+        "verrou_bio" to "Biometrics",
+        "verrou_code" to "PIN Code",
+        "verrou_aucune" to "None",
+        "captures_ecran" to "Allow screenshots",
+        "captures_ecran_desc" to "Allow screenshots and preview in recent apps",
+        "exporter_json" to "Export to JSON",
+        "importer_json" to "Import from JSON",
+        "export_reussi" to "Export successful",
+        "import_reussi" to "Import successful",
+        "import_erreur" to "Invalid file",
+        "annuler" to "Cancel",
+        "fermer" to "Close",
+        "confirmer" to "Confirm",
+        "supprimer_titre" to "Delete this password?",
+        "supprimer_message" to "This action cannot be undone.",
+        "verrou_titre" to "Unlock Tsiamba",
+        "verrou_sous_titre" to "Authenticate to access your passwords",
+        "verrou_requis" to "Authentication required",
+        "theme_clair" to "Light theme",
+        "theme_sombre" to "Dark theme",
+        "theme_systeme" to "System theme"
+    )
+
+    private val mg: Map<String, String> = mapOf(
+        "app_titre" to "Tsiamba",
+        "aucun_mdp" to "Tsy misy teny miafina voatahiry.\nTsindrio + hanombohana.",
+        "ajouter" to "Hanampy",
+        "rechercher" to "Hikaroka",
+        "trier" to "Handamina",
+        "parametres" to "Tefy",
+        "retour" to "Hiverina",
+        "modifier" to "Hanova",
+        "supprimer" to "Hamafa",
+        "nom" to "Anarana",
+        "site" to "Tranokala",
+        "identifiant" to "Mail/Telefaona/Anarana",
+        "mot_de_passe" to "Teny miafina",
+        "note" to "Fanamarihana",
+        "afficher" to "Asehoy",
+        "masquer" to "Afeno",
+        "enregistrer" to "Tehirizo",
+        "mettre_a_jour" to "Havaozy",
+        "nouveau_mdp" to "Teny miafina vaovao",
+        "modifier_ce_mdp" to "Hanova ity teny miafina ity",
+        "choisir_site" to "Misafidiana tranokala",
+        "autre_site" to "Hafa (soraty tanana)",
+        "nom_site" to "Anaran'ny tranokala",
+        "tri_az" to "Abidia A-Z",
+        "tri_za" to "Abidia Z-A",
+        "tri_recent" to "Vaovao aloha",
+        "tri_ancien" to "Taloha aloha",
+        "aucun_resultat" to "Tsy misy valiny",
+        "langue" to "Fiteny",
+        "donnees" to "Angona",
+        "securite" to "Fiarovana",
+        "methode_verrou" to "Fomba fanidiana",
+        "verrou_bio" to "Biometrika",
+        "verrou_code" to "Kaody PIN",
+        "verrou_aucune" to "Tsy misy",
+        "captures_ecran" to "Avela haka sary",
+        "captures_ecran_desc" to "Avela haka sary ireo tsiambaratelo",
+        "exporter_json" to "Aondrana JSON",
+        "importer_json" to "Ampiditra JSON",
+        "export_reussi" to "Vita ny fandefasana",
+        "import_reussi" to "Vita ny fampidirana",
+        "import_erreur" to "Rakitra tsy mety",
+        "annuler" to "Ajanona",
+        "fermer" to "Hidio",
+        "confirmer" to "Hamafiso",
+        "supprimer_titre" to "Hamafa ity teny miafina ity?",
+        "supprimer_message" to "Tsy azo averina intsony.",
+        "verrou_titre" to "Hadino ny Tsiamba",
+        "verrou_sous_titre" to "Mifidira mba hahazoana ny teny miafina",
+        "verrou_requis" to "Ilaina ny fanamarinana",
+        "theme_clair" to "Loko mazava",
+        "theme_sombre" to "Loko maizina",
+        "theme_systeme" to "Loko an'ny rafitra"
+    )
+
+    fun t(cle: String, langue: Langue): String {
+        val map = when (langue) {
+            Langue.FRANCAIS -> fr
+            Langue.ENGLISH -> en
+            Langue.MALAGASY -> mg
+        }
+        return map[cle] ?: fr[cle] ?: cle
+    }
+}
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\java\com\tsiambajojoh\mg\MainActivity.kt ---
+package com.tsiambajojoh.mg
+
+import android.content.ComponentCallbacks2
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import com.tsiambajojoh.mg.data.MethodeVerrou
+import com.tsiambajojoh.mg.data.MotDePasseRepository
+import com.tsiambajojoh.mg.data.Preferences
+import com.tsiambajojoh.mg.data.Sites
+import com.tsiambajojoh.mg.ui.screens.EcranAccueil
+import com.tsiambajojoh.mg.ui.screens.EcranAjout
+import com.tsiambajojoh.mg.ui.screens.EcranDetail
+import com.tsiambajojoh.mg.ui.screens.EcranParametres
+import com.tsiambajojoh.mg.ui.screens.EcranVerrou
+import com.tsiambajojoh.mg.ui.theme.TsiambaTheme
+
+class MainActivity : ComponentActivity() {
+
+    private lateinit var repository: MotDePasseRepository
+    private lateinit var preferences: Preferences
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Sites.initialiserCache(applicationContext)
+        repository = MotDePasseRepository(applicationContext)
+        preferences = Preferences(applicationContext)
+        setContent {
+            TsiambaTheme(theme = preferences.theme.value) {
+                Surface(modifier = Modifier.fillMaxSize()) {
+                    val autoriserCaptures = preferences.autoriserCaptures.value
+                    LaunchedEffect(autoriserCaptures) {
+                        if (autoriserCaptures) {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        } else {
+                            window.setFlags(
+                                WindowManager.LayoutParams.FLAG_SECURE,
+                                WindowManager.LayoutParams.FLAG_SECURE
+                            )
+                        }
+                    }
+                    ApplicationTsiamba(
+                        activite = this,
+                        repository = repository,
+                        preferences = preferences
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            if (::repository.isInitialized) repository.libererCache()
+        }
+    }
+}
+
+private sealed interface Ecran {
+    data object Verrou : Ecran
+    data object Accueil : Ecran
+    data class Detail(val id: Long) : Ecran
+    data class Ajout(val idEdition: Long?) : Ecran
+    data object Parametres : Ecran
+}
+
+@Composable
+private fun ApplicationTsiamba(
+    activite: ComponentActivity,
+    repository: MotDePasseRepository,
+    preferences: Preferences
+) {
+    var ecran by remember {
+        mutableStateOf<Ecran>(
+            if (preferences.methodeVerrou.value == MethodeVerrou.AUCUNE) Ecran.Accueil else Ecran.Verrou
+        )
+    }
+    val langue = preferences.langue.value
+    val methode = preferences.methodeVerrou.value
+
+    when (val courant = ecran) {
+        is Ecran.Verrou -> {
+            EcranVerrou(
+                activite = activite,
+                methode = methode,
+                langue = langue,
+                onDeverrouille = { ecran = Ecran.Accueil }
+            )
+        }
+        is Ecran.Accueil -> {
+            EcranAccueil(
+                repository = repository,
+                preferences = preferences,
+                langue = langue,
+                onOuvrir = { id -> ecran = Ecran.Detail(id) },
+                onAjouter = { ecran = Ecran.Ajout(null) },
+                onParametres = { ecran = Ecran.Parametres }
+            )
+        }
+        is Ecran.Detail -> {
+            BackHandler { ecran = Ecran.Accueil }
+            EcranDetail(
+                activite = activite,
+                repository = repository,
+                langue = langue,
+                id = courant.id,
+                onRetour = { ecran = Ecran.Accueil },
+                onModifier = { id -> ecran = Ecran.Ajout(id) },
+                onSupprimer = { id ->
+                    repository.supprimer(id)
+                    ecran = Ecran.Accueil
+                }
+            )
+        }
+        is Ecran.Ajout -> {
+            BackHandler { ecran = Ecran.Accueil }
+            EcranAjout(
+                repository = repository,
+                langue = langue,
+                idEdition = courant.idEdition,
+                onTermine = { ecran = Ecran.Accueil },
+                onAnnuler = { ecran = Ecran.Accueil }
+            )
+        }
+        is Ecran.Parametres -> {
+            BackHandler { ecran = Ecran.Accueil }
+            EcranParametres(
+                preferences = preferences,
+                repository = repository,
+                onRetour = { ecran = Ecran.Accueil }
+            )
+        }
+    }
+}
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\java\com\tsiambajojoh\mg\ui\screens\DialogueConfirm.kt ---
+package com.tsiambajojoh.mg.ui.screens
+
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+
+@Composable
+fun DialogueConfirm(
+    titre: String,
+    message: String,
+    texteConfirmer: String,
+    texteAnnuler: String,
+    couleurConfirmer: Color,
+    onConfirmer: () -> Unit,
+    onAnnuler: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onAnnuler,
+        title = { Text(text = titre) },
+        text = { Text(text = message) },
+        confirmButton = {
+            TextButton(onClick = onConfirmer) {
+                Text(text = texteConfirmer, color = couleurConfirmer)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onAnnuler) {
+                Text(text = texteAnnuler)
+            }
+        }
+    )
+}
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\java\com\tsiambajojoh\mg\ui\screens\EcranAccueil.kt ---
+package com.tsiambajojoh.mg.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.tsiambajojoh.mg.data.Langue
+import com.tsiambajojoh.mg.data.MotDePasse
+import com.tsiambajojoh.mg.data.MotDePasseRepository
+import com.tsiambajojoh.mg.data.Preferences
+import com.tsiambajojoh.mg.data.Sites
+import com.tsiambajojoh.mg.data.Textes
+import com.tsiambajojoh.mg.data.ThemeApp
+import com.tsiambajojoh.mg.ui.theme.BleuPrimaire
+import com.tsiambajojoh.mg.ui.theme.SurfaceBlanche
+import com.tsiambajojoh.mg.ui.theme.TexteSecondaire
+
+@Composable
+fun EcranAccueil(
+    repository: MotDePasseRepository,
+    preferences: Preferences,
+    langue: Langue,
+    onOuvrir: (Long) -> Unit,
+    onAjouter: () -> Unit,
+    onParametres: () -> Unit
+) {
+    val t = { cle: String -> Textes.t(cle, langue) }
+    var modeRecherche by remember { mutableStateOf(false) }
+    var requete by remember { mutableStateOf("") }
+    var menuTriOuvert by remember { mutableStateOf(false) }
+    var tri by remember { mutableIntStateOf(0) }
+    
+    val systemeEnSombre = isSystemInDarkTheme()
+    val modeActuelEstSombre = when (preferences.theme.value) {
+        ThemeApp.CLAIR -> false
+        ThemeApp.SOMBRE -> true
+        ThemeApp.SYSTEME -> systemeEnSombre
+    }
+    val iconTheme = if (modeActuelEstSombre) "light" else "dark"
+
+    val listeAffichee = remember(repository.liste.size, requete, tri) {
+        val base = ArrayList<MotDePasse>(repository.liste.size + 1)
+        for (i in repository.liste.indices) {
+            val m = repository.liste[i]
+            if (requete.isNotEmpty()) {
+                val r = requete.lowercase()
+                if (!m.nom.lowercase().contains(r) &&
+                    !m.siteNom.lowercase().contains(r) &&
+                    !m.identifiant.lowercase().contains(r)
+                ) continue
+            }
+            base.add(m)
+        }
+        when (tri) {
+            0 -> base.sortBy { it.siteNom.lowercase() }
+            1 -> base.sortByDescending { it.siteNom.lowercase() }
+            2 -> base.sortByDescending { it.horodatage }
+            3 -> base.sortBy { it.horodatage }
+        }
+        base
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    IconButton(onClick = { preferences.basculerTheme() }) {
+                        IconeDrawableFallback(nom = iconTheme, modifier = Modifier.size(24.dp))
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { modeRecherche = !modeRecherche; if (!modeRecherche) requete = "" }) {
+                        IconeDrawableFallback(nom = "search", modifier = Modifier.size(24.dp))
+                    }
+                    Box {
+                        IconButton(onClick = { menuTriOuvert = true }) {
+                            IconeDrawableFallback(nom = "sort", modifier = Modifier.size(24.dp))
+                        }
+                        DropdownMenu(
+                            expanded = menuTriOuvert,
+                            onDismissRequest = { menuTriOuvert = false }
+                        ) {
+                            DropdownMenuItem(text = { Text(t("tri_az")) }, onClick = { tri = 0; menuTriOuvert = false })
+                            DropdownMenuItem(text = { Text(t("tri_za")) }, onClick = { tri = 1; menuTriOuvert = false })
+                            DropdownMenuItem(text = { Text(t("tri_recent")) }, onClick = { tri = 2; menuTriOuvert = false })
+                            DropdownMenuItem(text = { Text(t("tri_ancien")) }, onClick = { tri = 3; menuTriOuvert = false })
+                        }
+                    }
+                    IconButton(onClick = onParametres) {
+                        IconeDrawableFallback(nom = "settings", modifier = Modifier.size(24.dp))
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
+            )
+        },
+        floatingActionButton = {
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(RoundedCornerShape(32.dp))
+                    .background(BleuPrimaire)
+                    .clickable { onAjouter() },
+                contentAlignment = Alignment.Center
+            ) {
+                IconeDrawableFallback(nom = "plus", modifier = Modifier.size(36.dp))
+            }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            if (modeRecherche) {
+                OutlinedTextField(
+                    value = requete,
+                    onValueChange = { requete = it },
+                    placeholder = { Text(t("rechercher")) },
+                    leadingIcon = {
+                        Icon(Icons.Filled.Search, contentDescription = null)
+                    },
+                    trailingIcon = {
+                        if (requete.isNotEmpty()) {
+                            IconButton(onClick = { requete = "" }) {
+                                Icon(Icons.Filled.Clear, contentDescription = null)
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+
+            if (listeAffichee.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (requete.isNotEmpty()) {
+                        Text(
+                            text = t("aucun_resultat"),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = TexteSecondaire
+                        )
+                    } else {
+                        IconeDrawableFallback(
+                            nom = "vide",
+                            modifier = Modifier.size(150.dp)
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item { Spacer(modifier = Modifier.height(8.dp)) }
+                    items(items = listeAffichee, key = { it.id }) { mdp ->
+                        CarteMotDePasse(mdp = mdp, onOuvrir = onOuvrir)
+                    }
+                    item { Spacer(modifier = Modifier.height(88.dp)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CarteMotDePasse(
+    mdp: MotDePasse,
+    onOuvrir: (Long) -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable { onOuvrir(mdp.id) },
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val site = remember(mdp.siteCle) { Sites.parCle(mdp.siteCle) }
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(BleuPrimaire),
+                contentAlignment = Alignment.Center
+            ) {
+                if (site.drawable.isNotEmpty()) {
+                    IconeDrawableFallback(nom = site.drawable, modifier = Modifier.size(44.dp))
+                } else {
+                    val initiale = if (mdp.siteNom.isNotEmpty()) mdp.siteNom[0].uppercaseChar().toString() else "?"
+                    Text(text = initiale, style = MaterialTheme.typography.titleMedium, color = SurfaceBlanche)
+                }
+            }
+            Spacer(modifier = Modifier.size(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (mdp.nom.isNotEmpty()) mdp.nom else mdp.siteNom,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = mdp.identifiant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TexteSecondaire,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\java\com\tsiambajojoh\mg\ui\screens\EcranAjout.kt ---
+package com.tsiambajojoh.mg.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import com.tsiambajojoh.mg.data.Langue
+import com.tsiambajojoh.mg.data.MotDePasseRepository
+import com.tsiambajojoh.mg.data.Sites
+import com.tsiambajojoh.mg.data.Textes
+import com.tsiambajojoh.mg.ui.theme.SurfaceBlanche
+
+@Composable
+fun EcranAjout(
+    repository: MotDePasseRepository,
+    langue: Langue,
+    idEdition: Long?,
+    onTermine: () -> Unit,
+    onAnnuler: () -> Unit
+) {
+    val t = { cle: String -> Textes.t(cle, langue) }
+    val existant = remember(idEdition) {
+        if (idEdition == null) null else repository.trouver(idEdition)
+    }
+    val listeSites = remember { Sites.liste }
+
+    var nom by remember { mutableStateOf(existant?.nom ?: "") }
+    var siteSelectionne by remember { mutableStateOf(Sites.parCle(existant?.siteCle ?: "facebook")) }
+    var siteNomManuel by remember { mutableStateOf(existant?.siteNom ?: "") }
+    var identifiant by remember { mutableStateOf(existant?.identifiant ?: "") }
+    var secret by remember { mutableStateOf(existant?.secret ?: "") }
+    var note by remember { mutableStateOf(existant?.note ?: "") }
+    var secretVisible by remember { mutableStateOf(false) }
+    var menuSiteOuvert by remember { mutableStateOf(false) }
+
+    val titre = if (existant == null) t("nouveau_mdp") else t("modifier")
+    val siteEstAutre = siteSelectionne.cle == "autre"
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(text = titre) },
+                navigationIcon = {
+                    IconButton(onClick = onAnnuler) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = t("annuler"))
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(16.dp)
+                .background(MaterialTheme.colorScheme.background)
+                .verticalScroll(rememberScrollState())
+        ) {
+            OutlinedTextField(
+                value = nom,
+                onValueChange = { nom = it },
+                label = { Text(t("nom")) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text(
+                text = t("choisir_site"),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .clickable { menuSiteOuvert = true }
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (siteSelectionne.drawable.isNotEmpty()) {
+                        IconeDrawableFallback(
+                            nom = siteSelectionne.drawable,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Spacer(modifier = Modifier.size(12.dp))
+                    }
+                    Text(
+                        text = siteSelectionne.nom,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+                }
+                DropdownMenu(
+                    expanded = menuSiteOuvert,
+                    onDismissRequest = { menuSiteOuvert = false },
+                    modifier = Modifier.heightIn(max = 400.dp)
+                ) {
+                    for (i in listeSites.indices) {
+                        val s = listeSites[i]
+                        DropdownMenuItem(
+                            text = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (s.drawable.isNotEmpty()) {
+                                        IconeDrawableFallback(
+                                            nom = s.drawable,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                        Spacer(modifier = Modifier.size(10.dp))
+                                    }
+                                    Text(text = s.nom)
+                                }
+                            },
+                            onClick = {
+                                siteSelectionne = s
+                                menuSiteOuvert = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (siteEstAutre) {
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = siteNomManuel,
+                    onValueChange = { siteNomManuel = it },
+                    label = { Text(t("nom_site")) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedTextField(
+                value = identifiant,
+                onValueChange = { identifiant = it },
+                label = { Text(t("identifiant")) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedTextField(
+                value = secret,
+                onValueChange = { secret = it },
+                label = { Text(t("mot_de_passe")) },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                visualTransformation = if (secretVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                trailingIcon = {
+                    IconButton(onClick = { secretVisible = !secretVisible }) {
+                        IconeDrawableFallback(
+                            nom = if (secretVisible) "hide" else "show",
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedTextField(
+                value = note,
+                onValueChange = { note = it },
+                label = { Text(t("note")) },
+                minLines = 3,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(24.dp))
+
+            val nomFinal = if (siteEstAutre) siteNomManuel.trim() else siteSelectionne.nom
+            Button(
+                onClick = {
+                    if (nomFinal.isBlank()) return@Button
+                    val cle = if (siteEstAutre) "autre" else siteSelectionne.cle
+                    if (existant == null) {
+                        repository.ajouter(nom.trim(), cle, nomFinal, identifiant, secret, note)
+                    } else {
+                        repository.modifier(existant.id, nom.trim(), cle, nomFinal, identifiant, secret, note)
+                    }
+                    onTermine()
+                },
+                enabled = nomFinal.isNotBlank(),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = SurfaceBlanche
+                )
+            ) {
+                Text(text = if (existant == null) t("enregistrer") else t("mettre_a_jour"))
+            }
+        }
+    }
+}
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\java\com\tsiambajojoh\mg\ui\screens\EcranDetail.kt ---
+package com.tsiambajojoh.mg.ui.screens
+
+import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import com.tsiambajojoh.mg.data.AuthentificationBiometrique
+import com.tsiambajojoh.mg.data.Langue
+import com.tsiambajojoh.mg.data.MotDePasseRepository
+import com.tsiambajojoh.mg.data.Textes
+import com.tsiambajojoh.mg.ui.theme.RougeErreur
+import com.tsiambajojoh.mg.ui.theme.TexteSecondaire
+
+@Composable
+fun EcranDetail(
+    activite: Activity,
+    repository: MotDePasseRepository,
+    langue: Langue,
+    id: Long,
+    onRetour: () -> Unit,
+    onModifier: (Long) -> Unit,
+    onSupprimer: (Long) -> Unit
+) {
+    val t = { cle: String -> Textes.t(cle, langue) }
+    val mdp = remember(id) { repository.trouver(id) }
+    var secretVisible by remember { mutableStateOf(false) }
+    var confirmation by remember { mutableStateOf(false) }
+    var deverrouille by remember { mutableStateOf(false) }
+    var introuvable by remember { mutableStateOf(false) }
+
+    val launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { resultat ->
+        if (resultat.resultCode == Activity.RESULT_OK) {
+            deverrouille = true
+        } else {
+            onRetour()
+        }
+    }
+
+    LaunchedEffect(id) {
+        if (mdp == null) {
+            introuvable = true
+        } else {
+            val intent = AuthentificationBiometrique.creerIntentVerrouillage(
+                activite = activite,
+                titre = mdp.siteNom,
+                sousTitre = mdp.identifiant
+            )
+            if (intent != null) {
+                launcher.launch(intent)
+            } else {
+                deverrouille = true
+            }
+        }
+    }
+
+    LaunchedEffect(introuvable) {
+        if (introuvable) onRetour()
+    }
+
+    if (mdp == null) return
+
+    if (!deverrouille) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator()
+        }
+        return
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(text = if (mdp.nom.isNotEmpty()) mdp.nom else mdp.siteNom) },
+                navigationIcon = {
+                    IconButton(onClick = onRetour) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = t("retour"))
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { onModifier(id) }) {
+                        IconeDrawableFallback(nom = "edit", modifier = Modifier.size(24.dp))
+                    }
+                    IconButton(onClick = { confirmation = true }) {
+                        IconeDrawableFallback(nom = "delete", modifier = Modifier.size(24.dp))
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(16.dp)
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            if (mdp.nom.isNotEmpty()) {
+                ChampDetail(label = t("nom"), valeur = mdp.nom)
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+            ChampDetail(label = t("site"), valeur = mdp.siteNom)
+            Spacer(modifier = Modifier.height(12.dp))
+            ChampDetail(label = t("identifiant"), valeur = mdp.identifiant)
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                shape = RoundedCornerShape(14.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = t("mot_de_passe"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TexteSecondaire
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = if (secretVisible) mdp.secret else "\u2022".repeat(mdp.secret.length.coerceAtLeast(6)),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { secretVisible = !secretVisible }) {
+                            IconeDrawableFallback(
+                                nom = if (secretVisible) "hide" else "show",
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (mdp.note.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                ChampDetail(label = t("note"), valeur = mdp.note)
+            }
+
+            Spacer(modifier = Modifier.height(24.dp))
+            OutlinedButton(
+                onClick = { onModifier(id) },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(text = t("modifier_ce_mdp"))
+            }
+        }
+    }
+
+    if (confirmation) {
+        DialogueConfirm(
+            titre = t("supprimer_titre"),
+            message = t("supprimer_message"),
+            texteConfirmer = t("supprimer"),
+            texteAnnuler = t("annuler"),
+            couleurConfirmer = RougeErreur,
+            onConfirmer = {
+                confirmation = false
+                onSupprimer(id)
+            },
+            onAnnuler = { confirmation = false }
+        )
+    }
+}
+
+@Composable
+private fun ChampDetail(label: String, valeur: String) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        shape = RoundedCornerShape(14.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = TexteSecondaire
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = valeur,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\java\com\tsiambajojoh\mg\ui\screens\EcranParametres.kt ---
+package com.tsiambajojoh.mg.ui.screens
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.tsiambajojoh.mg.data.Langue
+import com.tsiambajojoh.mg.data.MethodeVerrou
+import com.tsiambajojoh.mg.data.MotDePasseRepository
+import com.tsiambajojoh.mg.data.Preferences
+import com.tsiambajojoh.mg.data.Textes
+import java.io.InputStream
+import java.io.OutputStream
+
+@Composable
+fun EcranParametres(
+    preferences: Preferences,
+    repository: MotDePasseRepository,
+    onRetour: () -> Unit
+) {
+    val langue = preferences.langue.value
+    val methode = preferences.methodeVerrou.value
+    val t = { cle: String -> Textes.t(cle, langue) }
+    val contexte = LocalContext.current
+    var message by remember { mutableStateOf<String?>(null) }
+    val autoriserCaptures = preferences.autoriserCaptures.value
+
+    val launcherExport = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            val os: OutputStream? = contexte.contentResolver.openOutputStream(uri)
+            if (os != null) {
+                os.use { it.write(repository.exporterJsonChiffre().toByteArray(Charsets.UTF_8)) }
+                message = t("export_reussi")
+            }
+        } catch (_: Exception) {
+            message = t("import_erreur")
+        }
+    }
+
+    val launcherImport = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            val ins: InputStream? = contexte.contentResolver.openInputStream(uri)
+            if (ins != null) {
+                val contenu = ins.use { it.readBytes().toString(Charsets.UTF_8) }
+                val ok = repository.importerJsonChiffre(contenu)
+                message = if (ok) t("import_reussi") else t("import_erreur")
+            }
+        } catch (_: Exception) {
+            message = t("import_erreur")
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(text = t("parametres")) },
+                navigationIcon = {
+                    IconButton(onClick = onRetour) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = t("retour"))
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(16.dp)
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                shape = RoundedCornerShape(16.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(text = t("langue"), style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        for (l in Langue.values()) {
+                            FilterChip(
+                                selected = langue == l,
+                                onClick = { preferences.changerLangue(l) },
+                                label = { Text(text = l.libelle) },
+                                modifier = Modifier.padding(end = 8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                shape = RoundedCornerShape(16.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(text = t("methode_verrou"), style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        for (m in MethodeVerrou.values()) {
+                            val label = when (m) {
+                                MethodeVerrou.BIOMETRIE -> t("verrou_bio")
+                                MethodeVerrou.CODE -> t("verrou_code")
+                                MethodeVerrou.AUCUNE -> t("verrou_aucune")
+                            }
+                            FilterChip(
+                                selected = methode == m,
+                                onClick = { preferences.changerMethodeVerrou(m) },
+                                label = { Text(text = label) },
+                                modifier = Modifier.padding(end = 8.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(text = t("captures_ecran"), style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = t("captures_ecran_desc"),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = autoriserCaptures,
+                            onCheckedChange = { preferences.changerCaptures(it) }
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                shape = RoundedCornerShape(16.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(text = t("donnees"), style = MaterialTheme.typography.titleMedium)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedButton(
+                        onClick = { launcherExport.launch("tsiamba-export.json") },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            IconeDrawableFallback(nom = "export_json", modifier = Modifier.size(24.dp))
+                            Spacer(modifier = Modifier.size(10.dp))
+                            Text(
+                                text = t("exporter_json"),
+                                modifier = Modifier.weight(1f),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { launcherImport.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            IconeDrawableFallback(nom = "import_json", modifier = Modifier.size(24.dp))
+                            Spacer(modifier = Modifier.size(10.dp))
+                            Text(
+                                text = t("importer_json"),
+                                modifier = Modifier.weight(1f),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (message != null) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = message!!,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\java\com\tsiambajojoh\mg\ui\screens\EcranVerrou.kt ---
+package com.tsiambajojoh.mg.ui.screens
+
+import android.app.Activity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.tsiambajojoh.mg.data.AuthentificationBiometrique
+import com.tsiambajojoh.mg.data.Langue
+import com.tsiambajojoh.mg.data.MethodeVerrou
+import com.tsiambajojoh.mg.data.Textes
+
+@Composable
+fun EcranVerrou(
+    activite: Activity,
+    methode: MethodeVerrou,
+    langue: Langue,
+    onDeverrouille: () -> Unit
+) {
+    val t = { cle: String -> Textes.t(cle, langue) }
+
+    val launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { resultat ->
+        if (resultat.resultCode == Activity.RESULT_OK) {
+            onDeverrouille()
+        }
+    }
+
+    LaunchedEffect(methode) {
+        if (methode == MethodeVerrou.AUCUNE) {
+            onDeverrouille()
+            return@LaunchedEffect
+        }
+        val intent = AuthentificationBiometrique.creerIntentVerrouillage(
+            activite = activite,
+            titre = t("verrou_titre"),
+            sousTitre = t("verrou_sous_titre")
+        )
+        if (intent != null) {
+            launcher.launch(intent)
+        } else {
+            onDeverrouille()
+        }
+    }
+
+    if (methode == MethodeVerrou.AUCUNE) {
+        return
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(32.dp)
+        ) {
+            IconeDrawableFallback(
+                nom = "logo",
+                modifier = Modifier.size(120.dp)
+            )
+            Spacer(modifier = Modifier.height(24.dp))
+            Text(
+                text = t("verrou_titre"),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = t("verrou_sous_titre"),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(32.dp))
+            Button(
+                onClick = {
+                    val intent = AuthentificationBiometrique.creerIntentVerrouillage(
+                        activite = activite,
+                        titre = t("verrou_titre"),
+                        sousTitre = t("verrou_sous_titre")
+                    )
+                    if (intent != null) launcher.launch(intent) else onDeverrouille()
+                },
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text(text = t("verrou_requis"))
+            }
+        }
+    }
+}
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\java\com\tsiambajojoh\mg\ui\screens\IconeDrawableFallback.kt ---
+package com.tsiambajojoh.mg.ui.screens
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
+import com.tsiambajojoh.mg.data.Sites
+
+@Composable
+fun IconeDrawableFallback(
+    nom: String,
+    modifier: Modifier = Modifier
+) {
+    val resId = Sites.resId(nom)
+    if (resId != 0) {
+        Image(
+            painter = painterResource(id = resId),
+            contentDescription = null,
+            modifier = modifier,
+            contentScale = ContentScale.Fit
+        )
+    } else {
+        Box(modifier = modifier.size(24.dp))
+    }
+}
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\java\com\tsiambajojoh\mg\ui\theme\Color.kt ---
+package com.tsiambajojoh.mg.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+val BleuPrimaire = Color(0xFF2D6BB5)
+val BleuDoux = Color(0xFFD6E3F5)
+val BleuFonce = Color(0xFF0E2A47)
+val BleuClair = Color(0xFF9FC1E8)
+val AccentVert = Color(0xFF3D8B6F)
+val FondClair = Color(0xFFF6F8FB)
+val SurfaceBlanche = Color(0xFFFFFFFF)
+val SurfaceDouce = Color(0xFFEFF3F8)
+val TextePrincipal = Color(0xFF1B2430)
+val TexteSecondaire = Color(0xFF5B6876)
+val BordureDouce = Color(0xFFD2DAE4)
+val FondSombre = Color(0xFF101823)
+val SurfaceSombre = Color(0xFF1B2734)
+val SurfaceSombre2 = Color(0xFF243141)
+val BordureSombre = Color(0xFF3A4658)
+val RougeErreur = Color(0xFFC0392B)
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\java\com\tsiambajojoh\mg\ui\theme\Theme.kt ---
+package com.tsiambajojoh.mg.ui.theme
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import com.tsiambajojoh.mg.data.ThemeApp
+
+private val SchemaClair = lightColorScheme(
+    primary = BleuPrimaire,
+    onPrimary = SurfaceBlanche,
+    primaryContainer = BleuDoux,
+    onPrimaryContainer = BleuFonce,
+    secondary = AccentVert,
+    onSecondary = SurfaceBlanche,
+    background = FondClair,
+    onBackground = TextePrincipal,
+    surface = SurfaceBlanche,
+    onSurface = TextePrincipal,
+    surfaceVariant = SurfaceDouce,
+    onSurfaceVariant = TextePrincipal,
+    outline = BordureDouce,
+    error = RougeErreur
+)
+
+private val SchemaSombre = darkColorScheme(
+    primary = BleuClair,
+    onPrimary = BleuFonce,
+    primaryContainer = BleuPrimaire,
+    onPrimaryContainer = SurfaceBlanche,
+    secondary = AccentVert,
+    onSecondary = SurfaceBlanche,
+    background = FondSombre,
+    onBackground = SurfaceBlanche,
+    surface = SurfaceSombre,
+    onSurface = SurfaceBlanche,
+    surfaceVariant = SurfaceSombre2,
+    onSurfaceVariant = SurfaceBlanche,
+    outline = BordureSombre,
+    error = RougeErreur
+)
+
+@Composable
+fun TsiambaTheme(theme: ThemeApp = ThemeApp.SYSTEME, content: @Composable () -> Unit) {
+    val sombre = when (theme) {
+        ThemeApp.CLAIR -> false
+        ThemeApp.SOMBRE -> true
+        ThemeApp.SYSTEME -> isSystemInDarkTheme()
+    }
+    MaterialTheme(
+        colorScheme = if (sombre) SchemaSombre else SchemaClair,
+        typography = Typographie,
+        content = content
+    )
+}
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\app\src\main\java\com\tsiambajojoh\mg\ui\theme\Type.kt ---
+package com.tsiambajojoh.mg.ui.theme
+
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+
+val Typographie = Typography(
+    titleLarge = TextStyle(
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 20.sp,
+        lineHeight = 26.sp
+    ),
+    titleMedium = TextStyle(
+        fontWeight = FontWeight.Medium,
+        fontSize = 16.sp,
+        lineHeight = 22.sp
+    ),
+    bodyLarge = TextStyle(
+        fontWeight = FontWeight.Normal,
+        fontSize = 15.sp,
+        lineHeight = 20.sp
+    ),
+    bodyMedium = TextStyle(
+        fontWeight = FontWeight.Normal,
+        fontSize = 13.sp,
+        lineHeight = 18.sp
+    ),
+    labelSmall = TextStyle(
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        lineHeight = 14.sp
+    )
+)
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\build.gradle.kts ---
+plugins {
+    id("com.android.application") version "8.5.2" apply false
+    id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+}
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\gradle.properties ---
+org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+android.useAndroidX=true
+android.enableR8.fullMode=true
+android.nonTransitiveRClass=true
+kotlin.code.style=official
+kotlin.compiler.execution.strategy=in-process
+org.gradle.daemon=true
+org.gradle.parallel=true
+org.gradle.caching=true
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\gradle\wrapper\gradle-wrapper.properties ---
+distributionBase=GRADLE_USER_HOME
+distributionPath=wrapper/dists
+distributionUrl=https\://services.gradle.org/distributions/gradle-9.6.0-bin.zip
+zipStoreBase=GRADLE_USER_HOME
+zipStorePath=wrapper/dists
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\LICENSE.md ---
+MIT License
+
+Copyright (c) 2026 Johanes-mg
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\README.md ---
+<div align="center">
+  <img src="app/src/main/res/drawable/logo.png" width="120" alt="Tsiamba Logo">
+  <h1>Tsiamba</h1>
+  <h3>Secure and lightweight password manager for Android</h3>
+  <p><strong>A fast, offline, and secure way to manage your passwords with biometric authentication.</strong></p>
+  <p>
+    <img src="https://img.shields.io/badge/Kotlin-1.9.24-blue.svg" alt="Kotlin">
+    <img src="https://img.shields.io/badge/Jetpack%20Compose-1.6.8-green.svg" alt="Compose">
+    <img src="https://img.shields.io/badge/Android-API%2023%2B-brightgreen.svg" alt="Android">
+    <img src="https://img.shields.io/badge/License-MIT-lightgrey.svg" alt="License">
+  </p>
+</div>
+
+---
+
+Tsiamba is a modern, offline-first password manager designed for Android. Built with Jetpack Compose, it focuses on speed, security, and a minimal footprint. It provides a seamless user experience with native biometric authentication and strong AES-256 encryption to keep your credentials safe.
+
+## Overview
+
+Tsiamba allows you to store, organize, and retrieve your passwords securely. It uses the Android Keystore system to encrypt your data at rest, ensuring that even if your device is compromised, your passwords remain unreadable. The application supports multiple languages (French, English, Malagasy) and adapts to your system's light or dark theme.
+
+## Features
+
+### Security and Authentication
+- **AES-256-GCM Encryption**: All passwords and metadata are encrypted using the Android Keystore system.
+- **Biometric Unlock**: Secure your vault with fingerprint, face unlock, or device PIN using the native KeyguardManager.
+- **FLAG_SECURE Toggle**: Optionally allow or block screenshots and preview in recent apps from the settings.
+
+### Password Management
+- **Add and Edit Entries**: Store the site name, username (or email/phone), password, and notes.
+- **Custom Categories**: Choose from a predefined list of popular services or create custom entries.
+- **Search and Sort**: Quickly find your passwords by filtering or sorting them alphabetically or by date.
+
+### Data Portability
+- **Encrypted JSON Export/Import**: Backup your vault or transfer it to another device with AES-256 encrypted JSON files.
+
+### User Interface
+- **Material 3 Design**: A clean, modern interface that follows the latest Android design guidelines.
+- **Multi-language Support**: Available in French, English, and Malagasy.
+- **Light and Dark Themes**: Toggle between themes or follow the system settings.
+
+## Technology Stack
+
+| Technology | Purpose |
+| :--- | :--- |
+| Kotlin | Primary programming language |
+| Jetpack Compose | UI toolkit for building native Android interfaces |
+| AndroidX Lifecycle | Lifecycle-aware components for Compose |
+| Android Keystore | Secure storage for encryption keys |
+| Material 3 | Design system and components |
+| R8 | Code shrinking and obfuscation for release builds |
+
+## Project Structure
+
+<pre>
+Tsiamba/
+├── app/
+│   ├── src/main/java/com/tsiambajojoh/mg/
+│   │   ├── MainActivity.kt
+│   │   ├── data/
+│   │   │   ├── AuthentificationBiometrique.kt
+│   │   │   ├── Chiffrement.kt
+│   │   │   ├── Langue.kt
+│   │   │   ├── MotDePasse.kt
+│   │   │   ├── MotDePasseRepository.kt
+│   │   │   ├── Preferences.kt
+│   │   │   ├── Site.kt
+│   │   │   └── Textes.kt
+│   │   └── ui/
+│   │       ├── screens/
+│   │       │   ├── DialogueConfirm.kt
+│   │       │   ├── EcranAccueil.kt
+│   │       │   ├── EcranAjout.kt
+│   │       │   ├── EcranDetail.kt
+│   │       │   ├── EcranParametres.kt
+│   │       │   ├── EcranVerrou.kt
+│   │       │   └── IconeDrawableFallback.kt
+│   │       └── theme/
+│   │           ├── Color.kt
+│   │           ├── Theme.kt
+│   │           └── Type.kt
+│   ├── build.gradle.kts
+│   └── proguard-rules.pro
+├── build.gradle.kts
+├── settings.gradle.kts
+├── gradle.properties
+├── README.md
+└── LICENSE.md
+</pre>
+
+## Getting Started
+
+### Prerequisites
+- Android Studio (optional, but recommended for IDE support)
+- JDK 17 or higher
+- Android SDK (API 34)
+- Gradle 8.7 or higher (handled by the wrapper)
+
+### Clone the Repository
+    git clone https://github.com/Johanes-mg/Tsiamba.git
+    cd Tsiamba
+
+### Build
+    ./gradlew assembleDebug
+
+### Run
+    ./gradlew installDebug
+    adb shell am start -n com.tsiambajojoh.mg/.MainActivity
+
+## Design Philosophy
+
+- **Security First**: Encryption and secure authentication are the core of Tsiamba.
+- **Offline by Default**: Your data never leaves your device unless you explicitly export it.
+- **Lightweight**: Built with minimal dependencies to ensure fast startup and low memory usage.
+- **User-Centric**: Intuitive navigation and clear visual feedback.
+
+## Data and Persistence
+
+Tsiamba uses SharedPreferences to store encrypted JSON data. The encryption key is generated and stored in the Android Keystore, ensuring it is hardware-backed and cannot be extracted. 
+
+**Recommendation**: Regularly export your vault to an encrypted JSON file and keep it in a safe place. This will help you recover your data if you switch devices or reset your phone.
+
+## Performance
+
+- **R8 Full Mode**: Enabled for release builds to minimize APK size and improve runtime performance.
+- **Baseline Profiles**: Included by default via AndroidX libraries for faster startup.
+- **Resource Shrinking**: Removes unused resources in release builds.
+- **Optimized Memory Usage**: Uses SnapshotStateList and primitive types to reduce garbage collection.
+
+## Roadmap
+
+- [ ] Add support for password generation.
+- [ ] Implement a password strength indicator.
+- [ ] Add a "Copy to Clipboard" button with auto-clear.
+- [ ] Support for cloud sync (optional).
+
+## Contributing
+
+Contributions are welcome! If you find a bug or have a feature request, please open an issue.
+
+1. Fork the repository.
+2. Create a new branch (git checkout -b feature/your-feature).
+3. Commit your changes (git commit -m 'Add some feature').
+4. Push to the branch (git push origin feature/your-feature).
+5. Open a Pull Request.
+
+## Author
+
+**Johanes-mg**
+
+## License
+
+This project is licensed under the MIT License. See the [LICENSE.md](LICENSE.md) file for details.
+
+<div align="center">
+  <p><strong>Tsiamba - Keep your passwords safe, everywhere.</strong></p>
+  <p><em>Secure, lightweight, and always offline.</em></p>
+</div>
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\settings.gradle.kts ---
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "Tsiamba"
+include(":app")
+
+
+--- FICHIER : D:\Creation\Kotlin\Tsiamba\signing.properties ---
+storeFile=tsiamba.jks
+storePassword=Tsiamba2024!
+keyAlias=tsiamba
+keyPassword=Tsiamba2024!
+
+
+
