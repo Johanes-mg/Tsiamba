@@ -11,7 +11,7 @@ local.properties
 *.jks
 *.keystore
 signing.properties
-code_source.txt
+codesource_*.txt
 mapping-*.txt
 *.apk
 *.aab
